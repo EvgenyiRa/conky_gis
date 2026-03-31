@@ -84,11 +84,11 @@ const setGisInfo=async ()=>{
   //fs.writeFileSync("./cashe/txtVis.txt", txtVis);
   redis.client.set('gisMeteoInfo', txtVis,{EX:configs.counMSupd/500+30});
 
-  execSync('cp -f "'+path.join(path.dirname(__dirname),'icons',gisParse.response.icon+'.png')+'" "'+path.join(__dirname,'cashe','icon.png')+'"');
+  execSync('cp -f "'+path.join(__dirname,'icons',gisParse.response.icon+'.png')+'" "'+path.join(__dirname,'cashe','icon.png')+'"');
   //fs.writeFileSync("./cashe/icon.txt", path.join(path.dirname(__dirname),'icons',gisParse.response.icon+'.png'));
 }
 
-redis.client.connect().then(async () => {
+redis.client.on('connect', (err) => {
   const timerId0 = setInterval(async ()=> {
     if (!!configs.webServerConfigs) {
       const resWsCon=await webSocketClient.init();
@@ -109,7 +109,7 @@ redis.client.connect().then(async () => {
         const str=sensorRes[i];
         if (str.indexOf('Tctl:')>-1) {
           cpuInfo+=' TEMP: '+str.substring(15,23);
-          //break;
+          break;
         }
         /*if (str.indexOf('cpu_fan:')>-1) {
           cpuInfo+=' FAN: '+str.substring(13,23);

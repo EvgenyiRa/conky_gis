@@ -96,8 +96,9 @@ ${goto 30}${font Poky:pixelsize=52}y${font}
 ${voffset -40}${alignc}NVME: ${fs_free /} / ${fs_size /}
 ${goto 130}${texeci 1 redis-cli GET hardInfo}
 ${alignc}${color 83A1FF}${fs_bar 4,150 /}${color}
-${alignc}Data: ${fs_free /media/ra/Data} / ${fs_size /mnt//media/ra/Data}
-${alignc}${color 83A1FF}${fs_bar 4,150 /mnt//media/ra/Data}${color}
+${alignc}Data: ${fs_free /media/ra/Data} / ${fs_size /media/ra/Data}
+${alignc}${color 83A1FF}${fs_bar 4,150 /media/ra/Data}${color}
+
 
 ${texeci 13 redis-cli GET gisMeteoInfo}
-${image  ~/conky_gis/gismeteo/nodejs/cashe/icon.png -p 213,830 -f 60}
+${image  ~/conky_gis/gismeteo/nodejs/src/cashe/icon.png -p 213,830 -f 60}

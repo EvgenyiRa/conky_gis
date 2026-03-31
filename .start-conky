@@ -1,3 +1,3 @@
 #!/bin/sh
 sleep 20;
-exec node ~/conky_gis/gismeteo/nodejs/index.js & conky -d -c ~/conky_gis/.conkyrc & exit
+conky -d -c ~/conky_gis/.conkyrc & exit
