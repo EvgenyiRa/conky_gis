@@ -1,140 +1,215 @@
 // Создаётся экземпляр клиента
-const configs=require('../configs/configs.js'),
-      WebSocketClient = require('websocket').client,
-      fs = require('fs');
+const configs = require('../configs/configs.js'),
+      WebSocketClient = require('websocket').client;
 
-console.log("Подключение к серверу "+configs.webServer+" по WebSocket");
-const connectionObj={};
+console.log("Подключение к серверу " + configs.webServer + " по WebSocket");
 
-let wsClient;
-const api={};
+const METHOD_TIMEOUT_MS = 15000;
+const INIT_TIMEOUT_MS = 15000;
 
-const init=()=> new Promise((resolve) => {
-  // Вешаем на него обработчик события подключения к серверу
-  const wsStat={
-    connect:false,
-    auth:false,
-    dataUpdate:false
-  };
-  wsClient = new WebSocketClient();
-  wsClient.on('connect', wsHandler);
-  function wsHandler(connection) {
-    console.log('WebSocket Client Connected');
-    wsStat.connect=true;
-    wsStat.connection=connection;
-    connection.on('error', function(error) {
-        console.log("Connection Error: " + error.toString());
-        wsStat.connect=false;
-        wsStat.auth=false;
-        wsStat.dataUpdate=false;
-        wsClient.abort();
-        resolve(false);
-    });
-    connection.on('close', function() {
-        console.log('Connection close');
-        wsStat.connect=false;
-        wsStat.auth=false;
-        wsStat.dataUpdate=false;
-        wsClient.abort();
-        resolve(false);
-    });
-    connection.on('message', function(message) {
-        if (message.type === 'utf8') {
-            //console.log("Received: '" + message.utf8Data + "'");
-            try {
-              const dataP=JSON.parse(message.utf8Data);
-              if (dataP.type==='auth') {
-                  // посылаем сообщение серверу
-                  const request={
-                    type:'auth',
-                    message:"it's my, open!",
-                    key:configs.webServerConfigs.key
-                  };
-                  connection.sendUTF(JSON.stringify(request));
-              }
-              else if (dataP.type==='authRes') {
-                wsStat.auth=dataP.data.auth;
-                console.log('Auth result',dataP.data);
-                if (wsStat.auth) {
-                  for (const method of dataP.data.methods) {
-                    api[method] = (...args) => new Promise((resolve2) => {
-                      const getMethod=()=>{
-                        connection.sendUTF(JSON.stringify({
-                          type:"method",
-                          method:method,
-                          args:args
-                        }));
-                        connection.once('message', (event) => {
-                          //console.log('apiEvent',event);
-                          const result = JSON.parse(event.utf8Data);
-                          resolve2(result.data);
-                        });
-                      }
-                      if ((wsStat.auth) & (wsStat.connect)) {
-                          if (!connection.connected) {
-                              setTimeout(function (){
-                                  if(!connection.connected){
-                                      wsStat.connect=false;
-                                      wsStat.auth=false;
-                                      wsClient.abort();
-                                      init().then((resWsCon) => {
-                                        if (resWsCon) {
-                                            getMethod();
-                                        }
-                                        else {
-                                            resolve2(false);
-                                        }
-                                      })
-                                  }
-                              },3000);
-                          } else {
-                              getMethod();
-                          }
-                      }
-                      else if (!wsStat.connect) {
-                          init().then((resWsCon) => {
-                            if (resWsCon) {
-                                getMethod();
-                            }
-                            else {
-                                resolve2(false);
-                            }
-                          })
-                      }
-                      else {
-                          resolve2(false);
-                      }
-                    });
-                  };
-                  resolve(true);
-                }
-                else {
-                  resolve(false);
-                }
-              }
-            } catch (err) {
-              console.log('try wsServer err msg: ', err);
-            }
-        }
-    });
+let wsClient = null;
+let initPromise = null;
+
+const wsStat = {
+  connect: false,
+  auth: false,
+  dataUpdate: false,
+  connection: null
+};
+
+const api = {};
+
+const resetState = () => {
+  wsStat.connect = false;
+  wsStat.auth = false;
+  wsStat.dataUpdate = false;
+  wsStat.connection = null;
+};
+
+const callMethod = (method, args) => new Promise((resolve) => {
+  const conn = wsStat.connection;
+  if (!conn || !conn.connected || !wsStat.auth || !wsStat.connect) {
+    resolve(false);
+    return;
   }
-  // Подключаемся к нужному ресурсу
-  wsClient.connect(configs.webSocketServer);
-  //ошибка подключения
-  wsClient.on('connectFailed', function(error) {
-      console.log('connectFailed ' + error.toString());
-      wsStat.connect=false;
-      wsStat.auth=false;
-      wsStat.dataUpdate=false;
-      wsClient.abort();
-      resolve(false);
-  });
+
+  let finished = false;
+  let timer = null;
+
+  const cleanup = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    conn.removeListener('message', onMessage);
+    conn.removeListener('close', onDisconnect);
+    conn.removeListener('error', onDisconnect);
+  };
+
+  const finish = (value) => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    resolve(value);
+  };
+
+  const onDisconnect = () => {
+    finish(false);
+  };
+
+  const onMessage = (event) => {
+    if (event.type !== 'utf8') return;
+    try {
+      const result = JSON.parse(event.utf8Data);
+      if (result && (result.type === 'auth' || result.type === 'authRes')) {
+        return;
+      }
+      if (result && Object.prototype.hasOwnProperty.call(result, 'data')) {
+        finish(result.data);
+      } else {
+        finish(result);
+      }
+    } catch (err) {
+      console.error(`wsClient: ошибка парсинга ответа метода ${method}:`, err.message);
+      finish(false);
+    }
+  };
+
+  timer = setTimeout(() => {
+    console.error(`wsClient: таймаут ожидания ответа метода ${method} (${METHOD_TIMEOUT_MS}ms)`);
+    finish(false);
+  }, METHOD_TIMEOUT_MS);
+
+  conn.on('message', onMessage);
+  conn.once('close', onDisconnect);
+  conn.once('error', onDisconnect);
+
+  try {
+    conn.sendUTF(JSON.stringify({
+      type: "method",
+      method: method,
+      args: args
+    }));
+  } catch (err) {
+    console.error(`wsClient: ошибка отправки метода ${method}:`, err.message);
+    finish(false);
+  }
 });
-module.exports.init = init;
 
-module.exports.api = api;
+const registerMethod = (method) => {
+  api[method] = async (...args) => {
+    if (wsStat.auth && wsStat.connect && wsStat.connection && wsStat.connection.connected) {
+      return callMethod(method, args);
+    }
 
-const wsAbort=()=>{
+    const reconnected = await init();
+    if (reconnected) {
+      return callMethod(method, args);
+    }
+    return false;
+  };
+};
+
+const init = () => {
+  if (wsStat.connect && wsStat.auth && wsStat.connection && wsStat.connection.connected) {
+    return Promise.resolve(true);
+  }
+  if (initPromise) {
+    return initPromise;
+  }
+
+  initPromise = new Promise((resolve) => {
+    let settled = false;
+    let initTimer = null;
+
+    const finishInit = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (initTimer) {
+        clearTimeout(initTimer);
+        initTimer = null;
+      }
+      initPromise = null;
+      resolve(ok);
+    };
+
+    resetState();
+    wsClient = new WebSocketClient();
+
+    initTimer = setTimeout(() => {
+      console.error(`wsClient: таймаут подключения/авторизации (${INIT_TIMEOUT_MS}ms)`);
+      wsAbort();
+      finishInit(false);
+    }, INIT_TIMEOUT_MS);
+
+    wsClient.on('connect', (connection) => {
+      console.log('WebSocket Client Connected');
+      wsStat.connect = true;
+      wsStat.connection = connection;
+
+      connection.on('error', (error) => {
+        console.error("Connection Error: " + error.toString());
+        resetState();
+        finishInit(false);
+      });
+
+      connection.on('close', () => {
+        console.log('Connection close');
+        resetState();
+        finishInit(false);
+      });
+
+      connection.on('message', (message) => {
+        if (message.type !== 'utf8') return;
+        try {
+          const dataP = JSON.parse(message.utf8Data);
+          if (dataP.type === 'auth') {
+            const request = {
+              type: 'auth',
+              message: "it's my, open!",
+              key: configs.webServerConfigs.key
+            };
+            connection.sendUTF(JSON.stringify(request));
+          } else if (dataP.type === 'authRes') {
+            wsStat.auth = Boolean(dataP.data && dataP.data.auth);
+            console.log('Auth result', dataP.data);
+            if (wsStat.auth && Array.isArray(dataP.data.methods)) {
+              for (const method of dataP.data.methods) {
+                registerMethod(method);
+              }
+              finishInit(true);
+            } else {
+              finishInit(false);
+            }
+          }
+        } catch (err) {
+          console.error('try wsServer err msg: ', err);
+        }
+      });
+    });
+
+    wsClient.on('connectFailed', (error) => {
+      console.error('connectFailed ' + error.toString());
+      resetState();
+      finishInit(false);
+    });
+
+    wsClient.connect(configs.webSocketServer);
+  });
+
+  return initPromise;
+};
+
+const wsAbort = () => {
+  if (wsStat.connection && wsStat.connection.connected) {
+    wsStat.connection.close();
+  }
+  if (wsClient) {
     wsClient.abort();
-}
-module.exports.wsAbort=wsAbort;
+  }
+  resetState();
+};
+
+module.exports.init = init;
+module.exports.api = api;
+module.exports.wsAbort = wsAbort;
